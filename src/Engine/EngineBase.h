@@ -18,6 +18,13 @@ SDL、FMOD、FFMPEG等底层都封装在这里。
 #include <random>
 
 
+#ifdef __SWITCH__
+// Switch: no FMOD, no FFmpeg
+// SHF_USE_AUDIO and SHF_USE_VIDEO are NOT defined
+#ifndef SHF_USE_SDL_MIXER
+#define SHF_USE_SDL_MIXER
+#endif
+#else
 #ifndef SHF_USE_AUDIO
 #define SHF_USE_AUDIO
 #endif
@@ -25,6 +32,7 @@ SDL、FMOD、FFMPEG等底层都封装在这里。
 #ifndef SHF_USE_VIDEO
 #define SHF_USE_VIDEO
 #endif
+#endif // __SWITCH__
 
 extern "C"
 {
@@ -32,13 +40,18 @@ extern "C"
 #ifdef SHF_USE_AUDIO
 #include "fmod.h"
 #endif // SHF_USE_AUDIO
+
+#ifdef __SWITCH__
+#include "sdl2_compat.h"
+#else
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
 #include <SDL3_ttf/SDL_ttf.h>
-//#ifdef __APPLE__
-//#include "SDL3/SDL_metal.h"
-//#endif
-//#include "SDL3/SDL_main.h"
+#endif
+
+#ifdef SHF_USE_SDL_MIXER
+#include <SDL2/SDL_mixer.h>
+#endif
 
 #ifdef SHF_USE_VIDEO
 #include <libavformat/avio.h>
@@ -114,7 +127,11 @@ struct Rect
 	}
 };
 
+#ifdef __SWITCH__
+using Vertex = GameVertex;  // float colors, converted in drawGeometry()
+#else
 using Vertex = SDL_Vertex;
+#endif
 
 using Rect_t = Rect;
 using _rect = std::shared_ptr<Rect_t>;
@@ -132,7 +149,11 @@ using _shared_image = std::shared_ptr<Image_t>;
 
 using Surface_t = SDL_Surface;
 using _shared_surface = std::shared_ptr<Surface_t>;
+#ifdef __SWITCH__
+#define make_shared_surface(a) std::shared_ptr<Surface_t>(a, [](Surface_t* b){SDL_FreeSurface(b);})
+#else
 #define make_shared_surface(a) std::shared_ptr<Surface_t>(a, [](Surface_t* b){SDL_DestroySurface(b);})
+#endif
 
 #define SaveBMPFormat SDL_PIXELFORMAT_ARGB8888
 #define SaveBMPPixelBytes 4
@@ -157,8 +178,26 @@ struct CursorImage
 typedef FMOD_SOUND Music_t;
 typedef FMOD_CHANNEL Channel_t;
 
-//#define make_music(a) std::shared_ptr<Music_t>(a, [](Music_t* b){FMOD_Sound_Release(b);})
-//#define make_channel(a) std::shared_ptr<Channel_t>(a, [](Channel_t* b){return;})
+#elif defined(SHF_USE_SDL_MIXER)
+
+// SDL_mixer uses Mix_Music for BGM and Mix_Chunk for sound effects
+// We unify them under a tagged struct
+struct SdlMixerSound {
+    enum Type { MUSIC, CHUNK } type;
+    union {
+        Mix_Music* music;
+        Mix_Chunk* chunk;
+    };
+    bool loop;
+};
+typedef SdlMixerSound Music_t;
+
+// Channel is just an int in SDL_mixer; wrap it in a struct for pointer compat
+struct SdlMixerChannel {
+    int channel; // -1 for music channel
+    bool isMusic;
+};
+typedef SdlMixerChannel Channel_t;
 
 #else
 typedef int Music_t;
@@ -331,13 +370,29 @@ private:
 	Uint8 myr = 0;
 
 	SDL_Window * window = nullptr;
-	
+
+#ifdef __SWITCH__
+	SDL_GameController* _gameController = nullptr;
+	int _currentSkillIndex = 0;
+	int _currentItemIndex = 0;
+	int _currentMenuIndex = 0;
+	bool _virtualKeyState[256] = {};  // virtual keyboard state for gamepad
+	void initGameController();
+	void destroyGameController();
+	void handleGamepadEvents();
+	void handleGamepadButton(Uint8 button, bool pressed);
+#endif
+
 	int windowWidth;
 	int windowHeight;
 	InitErrorType initSDL(const std::string& windowCaption, int wWidth, int wHeight, FullScreenMode fullScreenMode, FullScreenSolutionMode fullScreenSolutionMode, int display);
 	void destroySDL();
 
+#ifdef __SWITCH__
+	static int enginebaseAppEventHandler(void* userdata, SDL_Event* event);
+#else
 	static bool enginebaseAppEventHandler(void* userdata, SDL_Event* event);
+#endif
 	_shared_image realScreen;
 
 protected:
@@ -358,7 +413,11 @@ protected:
     FullScreenSolutionMode _fullScreenSolutionMode = FullScreenSolutionMode::original;
 	void setFullScreen(FullScreenMode mode);
 	void setWindowSize(int w, int h);
+#ifdef __SWITCH__
+	bool hardwareCursor = false;  // Switch: no hardware cursor, use software rendering
+#else
 	bool hardwareCursor = true;
+#endif
 	void getScreenInfo(int& w, int& h);
 
 	//底层处理函数
@@ -538,6 +597,20 @@ private:
 
 	static SoundAutoReleaseList soundList;
 	static FMOD_RESULT F_CALLBACK autoReleaseSound(FMOD_CHANNELCONTROL *chanControl, FMOD_CHANNELCONTROL_TYPE controlType, FMOD_CHANNELCONTROL_CALLBACK_TYPE callbackType, void *commandData1, void *commandData2);
+#endif
+
+#ifdef SHF_USE_SDL_MIXER
+private:
+	int initSoundSystem();
+	void destroySoundSystem();
+	void updateSoundSystem();
+
+	int maxChannel = 32;
+	int _nextChannel = 0;
+	static SoundAutoReleaseList soundList;
+	// Pool of channel structs for pointer-based API compatibility
+	static std::vector<Channel_t> _channelPool;
+	Channel_t* allocChannel(int ch, bool isMusic);
 #endif
 
 protected:

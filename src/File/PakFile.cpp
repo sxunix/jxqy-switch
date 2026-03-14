@@ -357,8 +357,19 @@ bool PakFile::readPak(const std::string & fileName, const std::string & pakName,
 	return readPak(pakName, index, s, len);
 }
 
+static void ensurePakListInit()
+{
+	if (PakFile::pakList.empty())
+	{
+		PakFile::pakList.resize(1);
+		PakFile::pakList[0] = AssetsPath;
+		PakFile::pakList[0] += DefaultPackageFile;
+	}
+}
+
 int PakFile::readFile(unsigned int fileID, std::unique_ptr<char[]>& s)
 {
+	ensurePakListInit();
 	for (size_t i = 0; i < pakList.size(); i++)
 	{
 		int index = findFileInPak(fileID, pakList[i]);
@@ -405,6 +416,7 @@ int PakFile::readFile(const std::string & fileName, std::unique_ptr<char[]>& s)
 
 int PakFile::readFile(const std::string & fileName, std::unique_ptr<char[]>& s, int& len, const std::string & pakName, bool firstReadPak)
 {
+	ensurePakListInit();
 	s = nullptr;
 	if (fileName.empty())
 	{
@@ -415,11 +427,17 @@ int PakFile::readFile(const std::string & fileName, std::unique_ptr<char[]>& s, 
 	{
 		fName = fName.c_str() + 1;
 	}
+	// If no pakName specified, search all paks in pakList
+	std::string effectivePakName = pakName;
+	if (effectivePakName.empty() && !pakList.empty())
+	{
+		effectivePakName = pakList[0];
+	}
 	int index = 0;
-	FilePos filePos = findFile(fName, &index, pakName, firstReadPak);	
+	FilePos filePos = findFile(fName, &index, effectivePakName, firstReadPak);	
 	if (filePos == FilePos::fileInPak)
 	{
-		if (readPak(pakName, index, s, len))
+		if (readPak(effectivePakName, index, s, len))
 		{
 			return len;
 		}

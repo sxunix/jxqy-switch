@@ -16,6 +16,8 @@ enum class FilePos
 #define DefaultPackageFile u8"data.dat"
 #if (defined(__ANDROID__))
 #define AssetsPath u8""
+#elif defined(__SWITCH__)
+#define AssetsPath u8"/switch/jxqy/assets/"
 #elif (defined(__APPLE__))
 #define AssetsPath u8"assets/"
 #else

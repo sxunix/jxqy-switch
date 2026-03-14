@@ -7,7 +7,11 @@
 
 extern "C"
 {
+#ifdef __SWITCH__
+#include "../Engine/sdl2_compat.h"
+#else
 #include <SDL3/SDL.h>
+#endif
 }
 
 using UTime = uint64_t;

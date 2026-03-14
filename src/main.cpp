@@ -10,18 +10,29 @@
 */
 
 #include "Game/Game.h"
-#include "SDL3/SDL_main.h"
 
+#ifdef __SWITCH__
+#include <switch.h>
+#else
+#include "SDL3/SDL_main.h"
+#endif
+
+
+#if defined(__SWITCH__)
+int main(int argc, char* argv[])
+{
+	socketInitializeDefault();
+	nxlinkStdio();
+	Game game;
+	auto ret = game.run();
+	socketExit();
+	return ret;
+}
+#else
 
 #if defined( __ANDROID__ )
 #include <jni.h>
 int SDL_main(int argc, char* argv[])
-//#elif (TARGET_OS_IOS)
-//int main(int argc, char* argv[])
-//{
-//    return SDL_UIKitRunApp(argc, argv, SDL_main);
-//}
-//int SDL_main(int argc, char* argv[])
 #elif defined(_WIN32) && !defined(_DEBUG)
 int SDL_main(int argc, char* argv[])
 #else
@@ -46,3 +57,5 @@ int main(int argc, char* argv[])
     return ret;
 #endif
 }
+
+#endif // __SWITCH__

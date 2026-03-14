@@ -518,3 +518,10 @@ ThirdParty/devel/
 
 3rd*/
 _*/
+
+################################ Switch Files ################################
+src/platform/switch/build/
+src/platform/switch/*.nro
+src/platform/switch/*.nacp
+src/platform/switch/*.elf
+src/platform/switch/*.map

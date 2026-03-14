@@ -1,4 +1,4 @@
-﻿#include "Title.h"
+#include "Title.h"
 #include "VideoPage.h"
 #include "TitleTeam.h"
 #include "../Script/Script.h"
@@ -22,7 +22,7 @@ void Title::playTitleBGM()
 	{
 		engine->loadBGM(s, len);
 		engine->playBGM();
-	}	
+	}
 }
 
 void Title::init()
@@ -32,6 +32,9 @@ void Title::init()
 	exitBtn = addComponent<Button>(u8"ini\\ui\\title\\exitbtn.ini");
 	loadBtn = addComponent<Button>(u8"ini\\ui\\title\\loadbtn.ini");
 	teamBtn = addComponent<Button>(u8"ini\\ui\\title\\teambtn.ini");
+	if (!initBtn || !exitBtn || !loadBtn || !teamBtn) {
+		return;
+	}
 	initBtn->stretch = true;
 	exitBtn->stretch = true;
 	loadBtn->stretch = true;
@@ -45,7 +48,7 @@ void Title::init()
 	std::unique_ptr<char[]> s;
 	int len = PakFile::readFile(u8"mpc\\ui\\title\\title.png", s);
 	if (len > 0)
-	{ 
+	{
 		impImage = make_shared_imp();
 		impImage->frame.resize(1);
 		impImage->frame[0].data = std::move(s);
@@ -162,10 +165,12 @@ void Title::onExit()
 
 void Title::onRun()
 {
+#ifndef __SWITCH__
 	auto vp = std::make_shared<VideoPage>(u8"video\\logo.avi");
 	vp->run();
 	vp = std::make_shared<VideoPage>(u8"video\\title.avi");
 	vp->run();
+#endif
 	playTitleBGM();
 }
 
@@ -174,11 +179,11 @@ bool Title::onHandleEvent(AEvent & e)
 	if (e.eventType == ET_KEYDOWN)
 	{
 		if (e.eventData == KEY_F)
-		{	
+		{
 			if (engine->getKeyPress(KEY_LCTRL) || engine->getKeyPress(KEY_RCTRL))
 			{
                 auto fullScreenMode = engine->getWindowFullScreen();
-                if (fullScreenMode == FullScreenMode::window) 
+                if (fullScreenMode == FullScreenMode::window)
                 {
                     fullScreenMode = FullScreenMode::windowFullScreen;
                 }

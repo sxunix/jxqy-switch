@@ -23,6 +23,11 @@ std::vector<_video> EngineBase::videoList;
 #endif // SHF_USE_VIDEO
 #endif // SHF_USE_AUDIO
 
+#ifdef SHF_USE_SDL_MIXER
+SoundAutoReleaseList EngineBase::soundList;
+std::vector<Channel_t> EngineBase::_channelPool;
+#endif
+
 std::atomic<uint32_t> EngineBase::ImageCount(0);
 std::mutex EngineBase::_mutex;
 AppEventHandler EngineBase::_externalEventHandler = NULL;
@@ -207,9 +212,22 @@ void EngineBase::drawCursor()
 		}
 		else if (!softwareCursorHidden)
 		{
+#ifdef __SWITCH__
+			// Switch: use game cursor position (controlled by right stick), draw at half size
+			{
+				auto drawMouseX = mouseX;
+				auto drawMouseY = mouseY;
+				Rect dst;
+				dst.x = drawMouseX - cursorImage.image[frameIndex].xOffset / 2;
+				dst.y = drawMouseY - cursorImage.image[frameIndex].yOffset / 2;
+				getImageSize(cursorImage.image[frameIndex].softwareFrame, dst.w, dst.h);
+				dst.w /= 2;
+				dst.h /= 2;
+				drawImage(cursorImage.image[frameIndex].softwareFrame, nullptr, &dst);
+			}
+#elif defined(__APPLE__)
             auto drawMouseX = realMousePosX;
             auto drawMouseY = realMousePosY;
-#ifdef __APPLE__
             int w, h, rw, rh;
             SDL_GetWindowSize(window, &w, &h);
             SDL_GetWindowSizeInPixels(window, &rw, &rh);
@@ -223,6 +241,8 @@ void EngineBase::drawCursor()
 			dst.h *= rh / h;
 			drawImage(cursorImage.image[frameIndex].softwareFrame, nullptr, &dst);
 #else
+            auto drawMouseX = realMousePosX;
+            auto drawMouseY = realMousePosY;
 			drawImage(cursorImage.image[frameIndex].softwareFrame, drawMouseX - cursorImage.image[frameIndex].xOffset, drawMouseY - cursorImage.image[frameIndex].yOffset);
 #endif
 			
@@ -274,8 +294,12 @@ void EngineBase::drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst)
 	{
 		return;
 	}
+#ifdef __SWITCH__
+	// Switch: use SDL_RenderCopy directly (avoid SDL_RenderCopyF issues)
+	SDL_RenderCopy(renderer, image.get(), src, dst);
+#else
 	SDL_FRect fsrc, fdst, *pfsrc = nullptr, *pfdst = nullptr;
-	
+
 	if (src != nullptr)
 	{
 		pfsrc = &fsrc;
@@ -290,6 +314,7 @@ void EngineBase::drawImage(_shared_image image, SDL_Rect * src, SDL_Rect * dst)
 	{
 		GameLog::write(u8"SDL_RenderTexture Error: %s", SDL_GetError());
 	}
+#endif
 }
 
 void EngineBase::drawImage(_shared_image image, SDL_Rect * rect)
@@ -607,7 +632,11 @@ int EngineBase::saveImageToMem(_shared_image image, int w, int h, std::unique_pt
 		return -1;
 	}
 	SDL_SeekIO(bmp, 0, SDL_IO_SEEK_SET);
+#ifdef __SWITCH__
+	if (SDL_SaveBMP_RW(sur, bmp, 0) != 0)
+#else
 	if (!SDL_SaveBMP_IO(sur, bmp, false))
+#endif
 	{
 		SDL_DestroySurface(sur);
 		SDL_CloseIO(bmp);
@@ -854,11 +883,15 @@ bool EngineBase::getImageSize(_shared_image image, int& w, int& h)
 	{
 		return false;
 	}
+#ifdef __SWITCH__
+	return (SDL_QueryTexture(image.get(), NULL, NULL, &w, &h) == 0);
+#else
 	float fw = (float)w, fh = (float)h;
 	auto ret = SDL_GetTextureSize(image.get(), &fw, &fh);
 	w = (int)fw;
 	h = (int)fh;
 	return ret;
+#endif
 }
 
 _shared_image EngineBase::createCanvasImage(int w, int h)
@@ -877,12 +910,20 @@ _shared_image EngineBase::createCanvasImage(int w, int h)
 
 bool EngineBase::setImageAsRenderTarget(_image image)
 {
+#ifdef __SWITCH__
+	return (SDL_SetRenderTarget(renderer, image) == 0);
+#else
 	return SDL_SetRenderTarget(renderer, image);
+#endif
 }
 
 bool EngineBase::setSharedImageAsRenderTarget(_shared_image image)
 {
+#ifdef __SWITCH__
+	return (SDL_SetRenderTarget(renderer, image.get()) == 0);
+#else
 	return SDL_SetRenderTarget(renderer, image.get());
+#endif
 }
 
 _image EngineBase::getRenderTarget()
@@ -898,7 +939,21 @@ void EngineBase::renderClear(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 
 void EngineBase::drawGeometry(_shared_image image, const std::vector<Vertex>& vertices, const std::vector<int>& indices)
 {
+#ifdef __SWITCH__
+	// Convert GameVertex (float colors) to SDL_Vertex (Uint8 colors)
+	std::vector<SDL_Vertex> sdlVerts(vertices.size());
+	for (size_t i = 0; i < vertices.size(); ++i) {
+		sdlVerts[i].position = vertices[i].position;
+		sdlVerts[i].tex_coord = vertices[i].tex_coord;
+		sdlVerts[i].color.r = static_cast<Uint8>(vertices[i].color.r * 255.0f);
+		sdlVerts[i].color.g = static_cast<Uint8>(vertices[i].color.g * 255.0f);
+		sdlVerts[i].color.b = static_cast<Uint8>(vertices[i].color.b * 255.0f);
+		sdlVerts[i].color.a = static_cast<Uint8>(vertices[i].color.a * 255.0f);
+	}
+	SDL_RenderGeometry(renderer, image.get(), sdlVerts.data(), sdlVerts.size(), indices.data(), indices.size());
+#else
 	SDL_RenderGeometry(renderer, image.get(), vertices.data(), vertices.size(), indices.data(), indices.size());
+#endif
 }
 
 bool EngineBase::beginDrawTalk(int w, int h)
@@ -927,7 +982,13 @@ _shared_image EngineBase::endDrawTalk()
 {
 	auto t = make_shared_image(SDL_GetRenderTarget(renderer));
 	SetRenderTarget(renderer, originalTex);
+#ifdef __SWITCH__
+	// Switch: SDL_RenderReadPixels from texture targets is unreliable.
+	// Return the TARGET texture directly — SDL2 allows TARGET textures as render sources.
+	return t;
+#else
 	return createNewImageFromImage(t);
+#endif
 }
 
 _shared_image EngineBase::loadSaveShotFromPixels(int w, int h, std::unique_ptr<char[]>& data, int size)
@@ -986,7 +1047,12 @@ _shared_image EngineBase::endSaveScreen()
 {
 	auto t = make_shared_image(SDL_GetRenderTarget(renderer));
 	SetRenderTarget(renderer, originalTex);
+#ifdef __SWITCH__
+	// Switch: skip createNewImageFromImage (SDL_RenderReadPixels from texture targets is unreliable).
+	return t;
+#else
 	return createNewImageFromImage(t);
+#endif
 }
 
 int EngineBase::saveImageToPixels(_shared_image image, int w, int h, std::unique_ptr<char[]>& s)
@@ -997,19 +1063,57 @@ int EngineBase::saveImageToPixels(_shared_image image, int w, int h, std::unique
 	}
 
 	auto from = image;
+	int pitch = SaveBMPPixelBytes * w;
+	int size = h * pitch;
+	auto buffer = std::make_unique<char[]>(size);
+
+#ifdef __SWITCH__
+	// Switch: SDL_RenderReadPixels from texture targets is unreliable.
+	// Render the source texture scaled to (w,h) on the window, then read from window.
+	SDL_Texture* tt = SDL_GetRenderTarget(renderer);
+	SetRenderTarget(renderer, nullptr);
+
+	SDL_Rect dstRect = {0, 0, w, h};
+	SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+	SDL_RenderFillRect(renderer, &dstRect);
+
+	SDL_BlendMode bm;
+	SDL_GetTextureBlendMode(from.get(), &bm);
+	SDL_SetTextureBlendMode(from.get(), SDL_BLENDMODE_NONE);
+	SDL_RenderCopy(renderer, from.get(), nullptr, &dstRect);
+	SDL_SetTextureBlendMode(from.get(), bm);
+
+	SDL_Rect readRect = {0, 0, w, h};
+	auto sur = make_shared_surface(SDL_RenderReadPixels(renderer, &readRect));
+	if (sur == nullptr)
+	{
+		SetRenderTarget(renderer, tt);
+		return -1;
+	}
+	if (SDL_LockSurface(sur.get()) != 0)
+	{
+		SetRenderTarget(renderer, tt);
+		return -1;
+	}
+
+	for (int y = 0; y < h; y++)
+	{
+		memcpy(buffer.get() + y * pitch, ((char*)sur.get()->pixels) + y * sur.get()->pitch, pitch);
+	}
+	SDL_UnlockSurface(sur.get());
+
+	SetRenderTarget(renderer, tt);
+#else
 	auto tempImage = make_shared_image(SDL_CreateTexture(renderer, SaveBMPFormat, SDL_TEXTUREACCESS_TARGET, w, h));
 	SDL_Texture* tt = SDL_GetRenderTarget(renderer);
-	SetRenderTarget(renderer, tempImage.get());	
+	SetRenderTarget(renderer, tempImage.get());
 
 	SDL_BlendMode bm;
 	SDL_GetTextureBlendMode(from.get(), &bm);
 	SDL_SetTextureBlendMode(from.get(), SDL_BLENDMODE_NONE);
 	SDL_RenderTexture(renderer, from.get(), nullptr, nullptr);
 	SDL_SetTextureBlendMode(from.get(), bm);
-	int pitch = SaveBMPPixelBytes * w;
-	int size = h * pitch;
-	auto buffer = std::make_unique<char[]>(size);
-	
+
 	auto sur = make_shared_surface(SDL_RenderReadPixels(renderer, nullptr));
 	if (sur == nullptr)
 	{
@@ -1024,15 +1128,12 @@ int EngineBase::saveImageToPixels(_shared_image image, int w, int h, std::unique
 	{
 		memcpy(buffer.get() + y * pitch, ((char*)sur.get()->pixels) + y * sur.get()->pitch, pitch);
 	}
-
 	SDL_UnlockSurface(sur.get());
 
-	s = std::move(buffer);
-	
 	SetRenderTarget(renderer, tt);
+#endif
 
-	//freeImage(ts);
-
+	s = std::move(buffer);
 	return size;
 }
 
@@ -1394,7 +1495,11 @@ void EngineBase::handleEvent()
 			}
 			case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
 			{
+	#ifdef __SWITCH__
+				eventList.event.push(AEvent((EventType)e.type, e.key.keysym.scancode, 0, 0, e.key.repeat));
+#else
 				eventList.event.push(AEvent((EventType)e.type, e.key.scancode, 0, 0, e.key.repeat));
+#endif
 				break;
 			}
 			case SDL_EVENT_MOUSE_MOTION:
@@ -1473,26 +1578,69 @@ void EngineBase::handleEvent()
 			}
 			default:
 			{
+#ifdef __SWITCH__
+				if (e.type == SDL_CONTROLLERBUTTONDOWN)
+				{
+					handleGamepadButton(e.cbutton.button, true);
+				}
+				else if (e.type == SDL_CONTROLLERBUTTONUP)
+				{
+					handleGamepadButton(e.cbutton.button, false);
+				}
+				else if (e.type == SDL_CONTROLLERAXISMOTION)
+				{
+					handleGamepadEvents();
+				}
+#endif
 				break;
-			}			
+			}
 		}
 	}
 //#ifndef __MOBILE__
-	int tempX = -1, tempY = -1;
-	float mX, mY;
-	int w, h;
-	SDL_GetWindowSize(window, &w, &h);
-	SDL_GetMouseState(&mX, &mY);
-	mX = mX * w;
-	mY = mY * h;
-	calculateCursorReferencePosition((int)mX, (int)mY, &tempX, &tempY);
-	if (tempX >= 0 && tempY >= 0)
 	{
-		mouseX = tempX;
-		mouseY = tempY;
-		eventList.event.push(AEvent(EventType::ET_MOUSEMOTION, (int)TOUCH_MOUSEID, tempX, tempY));
+		int tempX = -1, tempY = -1;
+		int w, h;
+		SDL_GetWindowSize(window, &w, &h);
+#ifdef __SWITCH__
+		// Only update cursor from SDL mouse when position actually changes,
+		// so it doesn't override right stick cursor every frame.
+		int imX, imY;
+		SDL_GetMouseState(&imX, &imY);
+		static int lastMouseX = -1, lastMouseY = -1;
+		if (imX != lastMouseX || imY != lastMouseY)
+		{
+			lastMouseX = imX;
+			lastMouseY = imY;
+			float mX = (float)imX;
+			float mY = (float)imY;
+			calculateCursorReferencePosition((int)mX, (int)mY, &tempX, &tempY);
+			if (tempX >= 0 && tempY >= 0)
+			{
+				mouseX = tempX;
+				mouseY = tempY;
+				eventList.event.push(AEvent(EventType::ET_MOUSEMOTION, (int)TOUCH_MOUSEID, tempX, tempY));
+			}
+		}
+#else
+		float mX, mY;
+		SDL_GetMouseState(&mX, &mY);
+		mX = mX * w;
+		mY = mY * h;
+		calculateCursorReferencePosition((int)mX, (int)mY, &tempX, &tempY);
+		if (tempX >= 0 && tempY >= 0)
+		{
+			mouseX = tempX;
+			mouseY = tempY;
+			eventList.event.push(AEvent(EventType::ET_MOUSEMOTION, (int)TOUCH_MOUSEID, tempX, tempY));
+		}
+#endif
 	}
 //#endif // !__MOBILE__
+
+#ifdef __SWITCH__
+	// Poll gamepad sticks every frame (not just on axis events)
+	handleGamepadEvents();
+#endif
 
 	timer.setPaused(false);
 }
@@ -1533,12 +1681,20 @@ void EngineBase::pushEvent(AEvent& event)
 
 bool EngineBase::getKeyPress(KeyCode key)
 {
+#ifdef __SWITCH__
+	if (key < 256 && _virtualKeyState[key]) return true;
+#endif
 	return (SDL_GetKeyboardState(nullptr)[key] != 0);
 }
 
 bool EngineBase::getMousePress(MouseButtonCode button)
 {
+#ifdef __SWITCH__
+	int dummy;
+	return ((SDL_GetMouseState(&dummy, &dummy) & SDL_BUTTON(button)) != 0);
+#else
 	return ((SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_MASK(button)) != 0);
+#endif
 }
 
 void EngineBase::getMouse(int& x, int& y)
@@ -1550,6 +1706,10 @@ void EngineBase::getMouse(int& x, int& y)
 std::vector<AEvent> EngineBase::getAllFingersPosition()
 {
 	std::vector<AEvent> ret;
+#ifdef __SWITCH__
+	// SDL2 touch API differs; Switch uses gamepad, so touch is not primary
+	return ret;
+#else
 	int touchDeviceCount = 0;
 	SDL_TouchID* ids = SDL_GetTouchDevices(&touchDeviceCount);
 	if (ids == nullptr || touchDeviceCount == 0)
@@ -1580,6 +1740,7 @@ std::vector<AEvent> EngineBase::getAllFingersPosition()
 	}
 	SDL_free(ids);
 	return ret;
+#endif
 }
 
 void EngineBase::resetEvent()
@@ -1590,7 +1751,11 @@ void EngineBase::resetEvent()
 
 void EngineBase::setCursorHardware(bool isHardware)
 {
+#ifdef __SWITCH__
+	hardwareCursor = false;  // Switch: always use software cursor
+#else
 	hardwareCursor = isHardware;
+#endif
 	if (hardwareCursor && !softwareCursorHidden)
 	{
 		SDL_ShowCursor();
@@ -1653,20 +1818,28 @@ _shared_image EngineBase::createText(const std::string& text, int size, unsigned
 	else
 	{
 		SDL_SeekIO(fontData, 0, SDL_IO_SEEK_SET);
-		_font = TTF_OpenFontIO(fontData, 0, size);	
-	}	
-	if (!_font) 
-	{ 
-		return nullptr; 
+#ifdef __SWITCH__
+		_font = TTF_OpenFontRW(fontData, 0, size);
+#else
+		_font = TTF_OpenFontIO(fontData, 0, size);
+#endif
+	}
+	if (!_font)
+	{
+		return nullptr;
 	}
 
 	SDL_Color c;
 	c.b = (color & 0xFF);
 	c.g = (color & 0xFF00) >> 8;
-	c.r = (color & 0xFF0000) >> 16;	
+	c.r = (color & 0xFF0000) >> 16;
 	c.a = (color & 0xFF000000) >> 24;
 
+#ifdef __SWITCH__
+	auto text_s = TTF_RenderUTF8_Blended(_font, text.c_str(), c);
+#else
 	auto text_s = TTF_RenderText_Blended(_font, text.c_str(), text.size(), c);
+#endif
 	_shared_image text_t;
 	if (safe)
 	{
@@ -1691,7 +1864,11 @@ void EngineBase::drawText(const std::string & text, int x, int y, int size, unsi
 	//freeImage(t);
 }
 
+#ifdef __SWITCH__
+int EngineBase::enginebaseAppEventHandler(void* userdata, SDL_Event* event)
+#else
 bool EngineBase::enginebaseAppEventHandler(void* userdata, SDL_Event* event)
+#endif
 {
 	if (_externalEventHandler != NULL)
 	{
@@ -1807,6 +1984,14 @@ InitErrorType EngineBase::init(const std::string & windowCaption, int & wWidth, 
 	}
 #endif
 
+#ifdef SHF_USE_SDL_MIXER
+	if (initSoundSystem() != 0)
+	{
+		GameLog::write(u8"Init SDL_mixer Sound Error!\n");
+		return soundError;
+	}
+#endif
+
 #ifdef SHF_USE_VIDEO
 	if (initVideo() != 0)
 	{
@@ -1848,6 +2033,9 @@ void EngineBase::destroyEngineBase()
 #ifdef SHF_USE_AUDIO
 	destroySoundSystem();
 #endif
+#ifdef SHF_USE_SDL_MIXER
+	destroySoundSystem();
+#endif
     SDL_SetEventFilter(nullptr, nullptr);
 	destroySDL();
 }
@@ -1859,6 +2047,11 @@ void EngineBase::setFullScreen(FullScreenMode mode)
 		return;
 	}
     _fullScreenMode = mode;
+#ifdef __SWITCH__
+	// Switch is always fullscreen, ignore mode changes
+	updateState();
+	return;
+#else
 	unsigned int flags = SDL_GetWindowFlags(window);
 	if (mode == FullScreenMode::fullScreen)
 	{
@@ -1879,7 +2072,7 @@ void EngineBase::setFullScreen(FullScreenMode mode)
     {
 		SDL_SetWindowFullscreen(window, false);
     }
-    
+
     if (mode == FullScreenMode::window) {
 		int w = 0, h = 0;
 		getScreenInfo(w, h);
@@ -1891,10 +2084,15 @@ void EngineBase::setFullScreen(FullScreenMode mode)
 
 	updateState();
     return;
+#endif
 }
 
 void EngineBase::getScreenInfo(int& w, int& h)
-{	
+{
+#ifdef __SWITCH__
+	w = 1280;
+	h = 720;
+#else
 	const SDL_DisplayMode* sdl_dm = nullptr;
 	if (window == nullptr)
 	{
@@ -1904,15 +2102,15 @@ void EngineBase::getScreenInfo(int& w, int& h)
 	{
 		sdl_dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
 	}
-	
+
 	if (sdl_dm == nullptr)
 	{
-		GameLog::write(u8"SDL_GetCurrentDisplayMode Error: %s", SDL_GetError()); 
+		GameLog::write(u8"SDL_GetCurrentDisplayMode Error: %s", SDL_GetError());
 		return;
 	}
 	w = sdl_dm->w;
 	h = sdl_dm->h;
-	
+#endif
 }
 
 void EngineBase::setWindowSize(int w, int h)
@@ -1967,6 +2165,65 @@ void EngineBase::countFPS()
 
 InitErrorType EngineBase::initSDL(const std::string & windowCaption, int wWidth, int wHeight, FullScreenMode fullScreenMode, FullScreenSolutionMode fullScreenSolutionMode, int display)
 {
+#ifdef __SWITCH__
+	// Switch: force fullscreen 1280x720
+	fullScreenMode = FullScreenMode::fullScreen;
+	fullScreenSolutionMode = FullScreenSolutionMode::adjust;
+	_fullScreenMode = fullScreenMode;
+	_fullScreenSolutionMode = fullScreenSolutionMode;
+
+	Uint32 initFlags = SDL_INIT_AUDIO | SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK;
+	if (SDL_Init(initFlags) != 0)
+	{
+		GameLog::write(u8"SDL error: %s \n", SDL_GetError());
+		return sdlError;
+	}
+
+	// Switch: native 1280x720
+	width = 1280;
+	height = 720;
+
+	window = SDL_CreateWindow(windowCaption.c_str(),
+		SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+		1280, 720, SDL_WINDOW_FULLSCREEN);
+	if (window == nullptr)
+	{
+		GameLog::write(u8"SDL Create Window Error : %s", SDL_GetError());
+		return sdlError;
+	}
+
+	SDL_Renderer* tempRenderer = SDL_CreateRenderer(window, -1,
+		SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_TARGETTEXTURE);
+	if (tempRenderer == nullptr)
+	{
+		GameLog::write(u8"SDL Create Renderer Error : %s", SDL_GetError());
+		return sdlError;
+	}
+	renderer.store(tempRenderer);
+	SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+
+	realScreen = make_shared_image(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, width, height));
+	if (realScreen == nullptr)
+	{
+		GameLog::write(u8"RealScreen Creation Error : %s", SDL_GetError());
+		return sdlError;
+	}
+	screenMask = make_shared_surface(SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_ARGB8888));
+	setScreenMask(0, 0, 0, 0);
+
+	initTime();
+	updateState();
+	loadLogo();
+	fadeInLogo();
+	TTF_Init();
+	clearCursor();
+	initGameController();
+	initTime();
+
+	return initOK;
+
+#else // !__SWITCH__
+
 #ifdef __MOBILE__
     fullScreenMode = FullScreenMode::fullScreen;
     fullScreenSolutionMode = FullScreenSolutionMode::adjust;
@@ -1986,15 +2243,15 @@ InitErrorType EngineBase::initSDL(const std::string & windowCaption, int wWidth,
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, u8"0");
 	SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, u8"2");
 	//SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, u8"best");
-    
+
     int screenWidth = wWidth;
     int screenHeight = wHeight;
     getScreenInfo(screenWidth, screenHeight);
-    
+
 
     if (fullScreenMode != FullScreenMode::window && fullScreenSolutionMode != FullScreenSolutionMode::forceToUseSetting)
     {
-        if (fullScreenSolutionMode == FullScreenSolutionMode::original) 
+        if (fullScreenSolutionMode == FullScreenSolutionMode::original)
         {
             width = screenWidth;
             height = screenHeight;
@@ -2022,7 +2279,7 @@ InitErrorType EngineBase::initSDL(const std::string & windowCaption, int wWidth,
     flags |= SDL_WINDOW_VULKAN;
 #endif
 
-    if (fullScreenMode == FullScreenMode::fullScreen) 
+    if (fullScreenMode == FullScreenMode::fullScreen)
     {
         flags |= SDL_WINDOW_FULLSCREEN;
     }
@@ -2067,7 +2324,7 @@ InitErrorType EngineBase::initSDL(const std::string & windowCaption, int wWidth,
 	setScreenMask(0, 0, 0, 0);
 
 	initTime();
-	
+
 	updateState();
 
 	loadLogo();
@@ -2084,11 +2341,15 @@ InitErrorType EngineBase::initSDL(const std::string & windowCaption, int wWidth,
 	initTime();
 
 	return initOK;
+#endif // __SWITCH__
 }
 
 void EngineBase::destroySDL()
 {
 	GameLog::write(u8"Begin destroy SDL\n");
+#ifdef __SWITCH__
+	destroyGameController();
+#endif
 	clearCursor();
 	if (fontBuffer != nullptr)
 	{
@@ -2239,9 +2500,9 @@ FMOD_RESULT F_CALLBACK EngineBase::autoReleaseSound(FMOD_CHANNELCONTROL * chanCo
 }
 #endif
 
+#ifdef SHF_USE_AUDIO
 _music EngineBase::createMusic(const std::unique_ptr<char[]>& data, int size, bool loop, bool music3d, unsigned char priority)
 {
-#ifdef SHF_USE_AUDIO
 	FMOD_SOUND * sound;
 	FMOD_MODE mode;
 	FMOD_CREATESOUNDEXINFO exinfo;
@@ -2286,13 +2547,8 @@ _music EngineBase::createMusic(const std::unique_ptr<char[]>& data, int size, bo
 	}
 
 	return (_music)sound;
-#else
-    return nullptr;
-#endif
-
 }
 #ifdef SHF_USE_VIDEO
-#ifdef SHF_USE_AUDIO
 _music EngineBase::createVideoRAW(FMOD_SYSTEM * system, char * data, int size, bool loop, bool music3d, FMOD_SOUND_FORMAT format, int numchannels, int defaultfrequency, unsigned char priority)
 {
 	FMOD_SOUND * sound;
@@ -2351,6 +2607,7 @@ _music EngineBase::createVideoRAW(FMOD_SYSTEM * system, char * data, int size, b
 #endif
 #endif
 
+#ifndef SHF_USE_SDL_MIXER
 void EngineBase::freeMusic(_music music)
 {
 #ifdef SHF_USE_AUDIO
@@ -2507,6 +2764,237 @@ void EngineBase::checkSoundRelease()
 
 #endif
 }
+#endif // !SHF_USE_SDL_MIXER
+
+// ============================================================
+// SDL_mixer Audio Backend (Switch)
+// ============================================================
+#ifdef SHF_USE_SDL_MIXER
+
+Channel_t* EngineBase::allocChannel(int ch, bool isMusic)
+{
+	_channelPool.push_back({ch, isMusic});
+	return &_channelPool.back();
+}
+
+int EngineBase::initSoundSystem()
+{
+	int flags = MIX_INIT_OGG | MIX_INIT_MP3;
+	int initted = Mix_Init(flags);
+	if ((initted & flags) != flags)
+	{
+		GameLog::write(u8"Mix_Init warning: %s\n", Mix_GetError());
+		// Continue anyway — some formats may still work
+	}
+	if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) == -1)
+	{
+		GameLog::write(u8"Mix_OpenAudio Error: %s\n", Mix_GetError());
+		return soundError;
+	}
+	Mix_AllocateChannels(maxChannel);
+	_channelPool.reserve(64);
+	return 0;
+}
+
+void EngineBase::destroySoundSystem()
+{
+	GameLog::write(u8"Begin destroy SDL_mixer sound system\n");
+	for (size_t i = 0; i < soundList.sound.size(); i++)
+	{
+		if (soundList.sound[i].m != nullptr)
+		{
+			freeMusic(soundList.sound[i].m);
+		}
+	}
+	soundList.sound.resize(0);
+	_channelPool.clear();
+	Mix_CloseAudio();
+	Mix_Quit();
+	GameLog::write(u8"Destroy SDL_mixer sound system done!\n");
+}
+
+void EngineBase::updateSoundSystem()
+{
+	// SDL_mixer handles mixing internally, no explicit update needed
+}
+
+_music EngineBase::createMusic(const std::unique_ptr<char[]>& data, int size, bool loop, bool music3d, unsigned char priority)
+{
+	if (data == nullptr || size <= 0) return nullptr;
+
+	Music_t* snd = new Music_t();
+	snd->loop = loop;
+
+	// Try to load as Mix_Music first (for BGM — streamed), then as Mix_Chunk (for SFX)
+	// We use a heuristic: if loop is true and music3d is false, treat as music (BGM)
+	if (loop && !music3d)
+	{
+		SDL_RWops* rw = SDL_RWFromMem(data.get(), size);
+		if (rw)
+		{
+			Mix_Music* mus = Mix_LoadMUS_RW(rw, 1);
+			if (mus)
+			{
+				snd->type = Music_t::MUSIC;
+				snd->music = mus;
+				return snd;
+			}
+		}
+	}
+
+	// Load as chunk (sound effect)
+	SDL_RWops* rw = SDL_RWFromMem(data.get(), size);
+	if (rw)
+	{
+		Mix_Chunk* chunk = Mix_LoadWAV_RW(rw, 1);
+		if (chunk)
+		{
+			snd->type = Music_t::CHUNK;
+			snd->chunk = chunk;
+			return snd;
+		}
+	}
+
+	delete snd;
+	return nullptr;
+}
+
+void EngineBase::freeMusic(_music music)
+{
+	if (music == nullptr) return;
+	if (music->type == Music_t::MUSIC)
+	{
+		if (music->music) Mix_FreeMusic(music->music);
+	}
+	else
+	{
+		if (music->chunk) Mix_FreeChunk(music->chunk);
+	}
+	delete music;
+}
+
+_channel EngineBase::playMusic(_music music, float volume)
+{
+	if (music == nullptr) return nullptr;
+
+	if (music->type == Music_t::MUSIC)
+	{
+		int loops = music->loop ? -1 : 0;
+		Mix_VolumeMusic((int)(volume * MIX_MAX_VOLUME));
+		if (Mix_PlayMusic(music->music, loops) == -1)
+		{
+			GameLog::write(u8"Mix_PlayMusic Error: %s\n", Mix_GetError());
+			return nullptr;
+		}
+		return allocChannel(-1, true);
+	}
+	else
+	{
+		int loops = music->loop ? -1 : 0;
+		int ch = Mix_PlayChannel(-1, music->chunk, loops);
+		if (ch == -1)
+		{
+			GameLog::write(u8"Mix_PlayChannel Error: %s\n", Mix_GetError());
+			return nullptr;
+		}
+		Mix_Volume(ch, (int)(volume * MIX_MAX_VOLUME));
+		return allocChannel(ch, false);
+	}
+}
+
+_channel EngineBase::playMusic(_music music, float x, float y, float volume)
+{
+	// No 3D positioning in SDL_mixer; just play normally
+	return playMusic(music, volume);
+}
+
+void EngineBase::stopMusic(_channel channel)
+{
+	if (channel == nullptr) return;
+	if (channel->isMusic)
+		Mix_HaltMusic();
+	else
+		Mix_HaltChannel(channel->channel);
+}
+
+void EngineBase::pauseMusic(_channel channel)
+{
+	if (channel == nullptr) return;
+	if (channel->isMusic)
+		Mix_PauseMusic();
+	else
+		Mix_Pause(channel->channel);
+}
+
+void EngineBase::resumeMusic(_channel channel)
+{
+	if (channel == nullptr) return;
+	if (channel->isMusic)
+		Mix_ResumeMusic();
+	else
+		Mix_Resume(channel->channel);
+}
+
+void EngineBase::setMusicPosition(_channel channel, float x, float y)
+{
+	// No 3D positioning in SDL_mixer
+}
+
+void EngineBase::setMusicVolume(_channel channel, float volume)
+{
+	if (channel == nullptr) return;
+	int vol = (int)(volume * MIX_MAX_VOLUME);
+	if (channel->isMusic)
+		Mix_VolumeMusic(vol);
+	else
+		Mix_Volume(channel->channel, vol);
+}
+
+bool EngineBase::getMusicPlaying(_channel channel)
+{
+	if (channel == nullptr) return false;
+	if (channel->isMusic)
+		return Mix_PlayingMusic() != 0;
+	else
+		return Mix_Playing(channel->channel) != 0;
+}
+
+bool EngineBase::soundAutoRelease(_music music, _channel channel)
+{
+	if (music == nullptr || channel == nullptr) return false;
+	SoundAutoRelease_t sar;
+	sar.c = channel;
+	sar.m = music;
+	sar.stopped = false;
+	std::lock_guard<std::mutex> locker(soundMutex);
+	soundList.sound.push_back(sar);
+	return true;
+}
+
+void EngineBase::checkSoundRelease()
+{
+	std::lock_guard<std::mutex> locker(soundMutex);
+	for (size_t i = soundList.sound.size(); i > 0; --i)
+	{
+		auto& s = soundList.sound[i - 1];
+		bool playing = false;
+		if (s.c != nullptr)
+		{
+			playing = getMusicPlaying(s.c);
+		}
+		if (!playing || s.stopped)
+		{
+			if (s.c != nullptr && !s.stopped)
+			{
+				stopMusic(s.c);
+			}
+			freeMusic(s.m);
+			soundList.sound.erase(soundList.sound.begin() + i - 1);
+		}
+	}
+}
+
+#endif // SHF_USE_SDL_MIXER
 
 #ifdef SHF_USE_VIDEO
 int EngineBase::initVideo()
@@ -3925,19 +4413,33 @@ void EngineBase::frameEnd()
 	updateSoundSystem();
 	checkSoundRelease();
 #endif
+#ifdef SHF_USE_SDL_MIXER
+	updateSoundSystem();
+	checkSoundRelease();
+#endif
 	displayScreen();
 	countFPS();
 }
 
 void EngineBase::clearScreen()
 {
+#ifdef __SWITCH__
+	// Switch: render directly to window (skip realScreen to avoid render-target issues).
+	SetRenderTarget(renderer, nullptr);
+#else
 	SetRenderTarget(renderer, realScreen.get());
+#endif
 	SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0);
 	SDL_RenderClear(renderer);
 }
 
 void EngineBase::displayScreen()
-{	
+{
+#ifdef __SWITCH__
+	// Switch: content already rendered to window via SDL_RenderSetLogicalSize, just present.
+	drawCursor();
+	SDL_RenderPresent(renderer);
+#else
 	unsigned int engineBaseBackCol = clBG;
 
 	SetRenderTarget(renderer, nullptr);
@@ -3955,6 +4457,7 @@ void EngineBase::displayScreen()
 	drawImage(realScreen, &s, &d);
     drawCursor();
 	SDL_RenderPresent(renderer);
+#endif
 }
 
 void EngineBase::updateRect(int tempWidth, int tempHeight, Rect & rect)
@@ -4055,4 +4558,208 @@ void EngineBase::calculateCursorReferencePosition(int inX, int inY, int* outX, i
 		}
 	}
 }
+
+// ============================================================
+// Switch Gamepad Support
+// ============================================================
+#ifdef __SWITCH__
+
+void EngineBase::initGameController()
+{
+	if (SDL_NumJoysticks() > 0)
+	{
+		if (SDL_IsGameController(0))
+		{
+			_gameController = SDL_GameControllerOpen(0);
+			if (_gameController == nullptr)
+			{
+				GameLog::write(u8"GameController open error: %s\n", SDL_GetError());
+			}
+		}
+	}
+	_currentSkillIndex = 0;
+	_currentItemIndex = 0;
+	_currentMenuIndex = 0;
+}
+
+void EngineBase::destroyGameController()
+{
+	if (_gameController != nullptr)
+	{
+		SDL_GameControllerClose(_gameController);
+		_gameController = nullptr;
+	}
+}
+
+void EngineBase::handleGamepadButton(Uint8 button, bool pressed)
+{
+	if (!_gameController) return;
+
+	EventType downType = pressed ? ET_MOUSEDOWN : ET_MOUSEUP;
+	EventType keyType = pressed ? ET_KEYDOWN : ET_KEYUP;
+
+	switch (button)
+	{
+	case SDL_CONTROLLER_BUTTON_A: // Nintendo B: Space (advance dialogue / confirm)
+		eventList.event.push(AEvent(keyType, KEY_SPACE, 0, 0, false));
+		break;
+	case SDL_CONTROLLER_BUTTON_B: // Nintendo A: Left click (attack / interact / walk)
+		eventList.event.push(AEvent(downType, MBC_MOUSE_LEFT, mouseX, mouseY));
+		break;
+	case SDL_CONTROLLER_BUTTON_X: // Nintendo Y: Right click (repeat skill / interact)
+		eventList.event.push(AEvent(downType, MBC_MOUSE_RIGHT, mouseX, mouseY));
+		break;
+	case SDL_CONTROLLER_BUTTON_Y: // Nintendo X: Light skill (Alt + left click)
+		if (pressed) {
+			_virtualKeyState[KEY_LALT] = true;
+			eventList.event.push(AEvent(ET_MOUSEDOWN, MBC_MOUSE_LEFT, mouseX, mouseY));
+		} else {
+			_virtualKeyState[KEY_LALT] = false;
+			eventList.event.push(AEvent(ET_MOUSEUP, MBC_MOUSE_LEFT, mouseX, mouseY));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_DPAD_LEFT: // Quick item 1 (Z)
+		if (pressed) {
+			eventList.event.push(AEvent(ET_KEYDOWN, KEY_Z, 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, KEY_Z, 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_DPAD_UP: // Quick item 2 (X key)
+		if (pressed) {
+			eventList.event.push(AEvent(ET_KEYDOWN, KEY_X, 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, KEY_X, 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: // Quick item 3 (C)
+		if (pressed) {
+			eventList.event.push(AEvent(ET_KEYDOWN, KEY_C, 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, KEY_C, 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_DPAD_DOWN: // Sit/meditate (V)
+		if (pressed) {
+			eventList.event.push(AEvent(ET_KEYDOWN, KEY_V, 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, KEY_V, 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_START: // + button -> system menu (ESC)
+		eventList.event.push(AEvent(keyType, KEY_ESCAPE, 0, 0, false));
+		break;
+	case SDL_CONTROLLER_BUTTON_BACK: // - button -> character info (F1)
+		if (pressed) {
+			_currentMenuIndex = (_currentMenuIndex + 1) % 6;
+			int menuKeys[] = { KEY_F1, KEY_F2, KEY_F3, KEY_F5, KEY_F6, KEY_F7 };
+			eventList.event.push(AEvent(ET_KEYDOWN, menuKeys[_currentMenuIndex], 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, menuKeys[_currentMenuIndex], 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: // L -> prev skill
+		if (pressed) {
+			int skillKeys[] = { KEY_A, KEY_S, KEY_D, KEY_F, KEY_G };
+			_currentSkillIndex = (_currentSkillIndex + 4) % 5; // prev
+			eventList.event.push(AEvent(ET_KEYDOWN, skillKeys[_currentSkillIndex], 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, skillKeys[_currentSkillIndex], 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: // R -> next skill
+		if (pressed) {
+			int skillKeys[] = { KEY_A, KEY_S, KEY_D, KEY_F, KEY_G };
+			_currentSkillIndex = (_currentSkillIndex + 1) % 5; // next
+			eventList.event.push(AEvent(ET_KEYDOWN, skillKeys[_currentSkillIndex], 0, 0, false));
+			eventList.event.push(AEvent(ET_KEYUP, skillKeys[_currentSkillIndex], 0, 0, false));
+		}
+		break;
+	case SDL_CONTROLLER_BUTTON_GUIDE: // Home button (ignore)
+		break;
+	default:
+		break;
+	}
+
+	// Handle ZL/ZR triggers via axis (they are axes, not buttons on some controllers)
+}
+
+void EngineBase::handleGamepadEvents()
+{
+	if (_gameController == nullptr) return;
+
+	const Sint16 deadzone = 8000;
+
+	// Left stick -> direction keys (walking/running)
+	Sint16 lx = SDL_GameControllerGetAxis(_gameController, SDL_CONTROLLER_AXIS_LEFTX);
+	Sint16 ly = SDL_GameControllerGetAxis(_gameController, SDL_CONTROLLER_AXIS_LEFTY);
+
+	bool stickUp = (ly < -deadzone);
+	bool stickDown = (ly > deadzone);
+	bool stickLeft = (lx < -deadzone);
+	bool stickRight = (lx > deadzone);
+
+	// Push stick far enough -> run (simulate Shift key)
+	const Sint16 runThreshold = 24000;
+	bool stickRunning = (abs(lx) > runThreshold || abs(ly) > runThreshold);
+	if (_virtualKeyState[KEY_LSHIFT] != stickRunning) {
+		_virtualKeyState[KEY_LSHIFT] = stickRunning;
+	}
+
+	// Update virtual key state for direction polling (getKeyPress)
+	if (_virtualKeyState[KEY_UP] != stickUp) {
+		_virtualKeyState[KEY_UP] = stickUp;
+		eventList.event.push(AEvent(stickUp ? ET_KEYDOWN : ET_KEYUP, KEY_UP, 0, 0, false));
+	}
+	if (_virtualKeyState[KEY_DOWN] != stickDown) {
+		_virtualKeyState[KEY_DOWN] = stickDown;
+		eventList.event.push(AEvent(stickDown ? ET_KEYDOWN : ET_KEYUP, KEY_DOWN, 0, 0, false));
+	}
+	if (_virtualKeyState[KEY_LEFT] != stickLeft) {
+		_virtualKeyState[KEY_LEFT] = stickLeft;
+		eventList.event.push(AEvent(stickLeft ? ET_KEYDOWN : ET_KEYUP, KEY_LEFT, 0, 0, false));
+	}
+	if (_virtualKeyState[KEY_RIGHT] != stickRight) {
+		_virtualKeyState[KEY_RIGHT] = stickRight;
+		eventList.event.push(AEvent(stickRight ? ET_KEYDOWN : ET_KEYUP, KEY_RIGHT, 0, 0, false));
+	}
+
+	// Right stick -> mouse cursor movement (for point-and-click)
+	Sint16 rx = SDL_GameControllerGetAxis(_gameController, SDL_CONTROLLER_AXIS_RIGHTX);
+	Sint16 ry = SDL_GameControllerGetAxis(_gameController, SDL_CONTROLLER_AXIS_RIGHTY);
+
+	if (abs(rx) > deadzone || abs(ry) > deadzone)
+	{
+		float speed = 10.0f;
+		float mx = (float)rx / 32767.0f * speed;
+		float my = (float)ry / 32767.0f * speed;
+		mouseX += (int)mx;
+		mouseY += (int)my;
+		if (mouseX < 0) mouseX = 0;
+		if (mouseY < 0) mouseY = 0;
+		if (mouseX >= width) mouseX = width - 1;
+		if (mouseY >= height) mouseY = height - 1;
+		eventList.event.push(AEvent(ET_MOUSEMOTION, (int)TOUCH_MOUSEID, mouseX, mouseY));
+	}
+
+	// ZL -> previous quick item, ZR -> next quick item
+	Sint16 zl = SDL_GameControllerGetAxis(_gameController, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+	bool zlPressed = (zl > 16000);
+	static bool zlWasPressed = false;
+	if (zlPressed && !zlWasPressed) {
+		_currentItemIndex = (_currentItemIndex + 2) % 3; // prev
+		int itemKeys[] = { KEY_Z, KEY_X, KEY_C };
+		eventList.event.push(AEvent(ET_KEYDOWN, itemKeys[_currentItemIndex], 0, 0, false));
+		eventList.event.push(AEvent(ET_KEYUP, itemKeys[_currentItemIndex], 0, 0, false));
+	}
+	zlWasPressed = zlPressed;
+
+	// ZR -> next skill
+	Sint16 zr = SDL_GameControllerGetAxis(_gameController, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+	bool zrPressed = (zr > 16000);
+	static bool zrWasPressed = false;
+	if (zrPressed && !zrWasPressed) {
+		int skillKeys[] = { KEY_A, KEY_S, KEY_D, KEY_F, KEY_G };
+		_currentSkillIndex = (_currentSkillIndex + 1) % 5; // next
+		eventList.event.push(AEvent(ET_KEYDOWN, skillKeys[_currentSkillIndex], 0, 0, false));
+		eventList.event.push(AEvent(ET_KEYUP, skillKeys[_currentSkillIndex], 0, 0, false));
+	}
+	zrWasPressed = zrPressed;
+}
+
+#endif // __SWITCH__
 

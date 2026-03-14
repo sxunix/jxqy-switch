@@ -551,6 +551,13 @@ bool GameController::onHandleEvent(AEvent & e)
 
 	if (e.eventType == ET_KEYDOWN)
 	{
+#ifdef __SWITCH__
+		if (e.eventData == KEY_SPACE)
+		{
+			// B button: just let Dialog handle it (advance dialogue)
+			return false;
+		}
+#endif
 		if (e.eventData == KEY_V)
 		{
 			if (gm->player->isSitting())
@@ -563,8 +570,8 @@ bool GameController::onHandleEvent(AEvent & e)
 			}
 			return true;
 		}
-		else if (e.eventData == KEY_A || 
-				e.eventData == KEY_S || 
+		else if (e.eventData == KEY_A ||
+				e.eventData == KEY_S ||
 				e.eventData == KEY_D ||
 				e.eventData == KEY_F ||
 				e.eventData == KEY_G)
@@ -578,7 +585,15 @@ bool GameController::onHandleEvent(AEvent & e)
 			}
 			else
 			{
+#ifdef __SWITCH__
+				// Use player's facing direction instead of mouse position
+				Point dest = gm->player->position;
+				for (int i = 0; i < 5; i++)
+					dest = Map::getSubPoint(dest, gm->player->direction);
+				act.dest = dest;
+#else
 				act.dest = gm->getMousePoint();
+#endif
 			}
 			switch (e.eventData)
 			{
@@ -659,7 +674,14 @@ bool GameController::onHandleEvent(AEvent & e)
 				}
 				else
 				{
+#ifdef __SWITCH__
+					Point dest = gm->player->position;
+					for (int i = 0; i < 5; i++)
+						dest = Map::getSubPoint(dest, gm->player->direction);
+					act.dest = dest;
+#else
 					act.dest = gm->getMousePoint();
+#endif
 				}
 				act.type = _last_magic_index;
 				gm->player->addNextAction(act);

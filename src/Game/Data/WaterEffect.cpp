@@ -270,7 +270,7 @@ void WaterEffect::initGrid()
 				columnX = static_cast<float>(width);
 				coordX = 1.0f;
 			}
-			SDL_Vertex v;
+			Vertex v;
 			v.position = { columnX, rowY };
 			v.tex_coord = { coordX, coordY };
 			v.color = { 1.0f, 1.0f, 1.0f, _params.light.defaultAlpha };
